@@ -10,63 +10,6 @@
   <script src="./aframe.min.js"></script>
   <script src="./mindar-image-aframe.prod.js"></script>
 
-  <!-- Shader personalizzato per un effetto più naturale su foto stampata -->
-  <script>
-    if (typeof AFRAME !== "undefined") {
-      AFRAME.registerShader("natural-video", {
-        schema: {
-          src: { type: "map", is: "uniform" },
-          brightness: { type: "number", is: "uniform", default: 0.85 },
-          contrast: { type: "number", is: "uniform", default: 0.95 },
-          saturation: { type: "number", is: "uniform", default: 0.92 },
-          feather: { type: "number", is: "uniform", default: 0.04 },
-          alpha: { type: "number", is: "uniform", default: 0.0 }
-        },
-        vertexShader: `
-          varying vec2 vUv;
-          void main() {
-            vUv = uv;
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
-        fragmentShader: `
-          uniform sampler2D src;
-          uniform float brightness;
-          uniform float contrast;
-          uniform float saturation;
-          uniform float feather;
-          uniform float alpha;
-          varying vec2 vUv;
-
-          void main() {
-            vec4 tex = texture2D(src, vUv);
-            vec3 color = tex.rgb;
-
-            // Contrasto morbido
-            color = (color - 0.5) * contrast + 0.5;
-
-            // Luminosità (abbassata per adattarsi alla carta stampata)
-            color *= brightness;
-
-            // Saturazione
-            float luma = dot(color, vec3(0.299, 0.587, 0.114));
-            color = mix(vec3(luma), color, saturation);
-
-            color = clamp(color, 0.0, 1.0);
-
-            // Sfumatura morbida sui bordi per fondere il video nella cornice
-            float edgeX = min(vUv.x, 1.0 - vUv.x);
-            float edgeY = min(vUv.y, 1.0 - vUv.y);
-            float edge = min(edgeX, edgeY);
-            float alphaEdge = feather > 0.001 ? smoothstep(0.0, feather, edge) : 1.0;
-
-            gl_FragColor = vec4(color, alphaEdge * alpha);
-          }
-        `
-      });
-    }
-  </script>
-
   <style>
     html, body {
       margin: 0;
@@ -75,6 +18,9 @@
       height: 100%;
       overflow: hidden;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    button {
+      font-family: inherit;
     }
     #overlay {
       position: fixed;
@@ -208,8 +154,8 @@
     <div id="status-msg"></div>
   </div>
 
-  <!-- Controlli calibrazione (nascosti di default) -->
-  <button id="calibra-toggle">Nascondi slider</button>
+  <!-- Controlli calibrazione (visibili solo con ?calibra=1) -->
+  <button id="calibra-toggle" type="button">Nascondi slider</button>
   <div id="calibra-panel">
     <div class="cal-btns">
       <button type="button" data-rot="-90">-90°</button>
@@ -240,23 +186,18 @@
     </div>
     <div class="cal-row">
       <label>Luminosità</label>
-      <input id="sl-luminosita" type="range" min="0.40" max="1.30" step="0.01" />
+      <input id="sl-luminosita" type="range" min="0.40" max="1.00" step="0.01" />
       <span id="vl-luminosita" class="cal-val"></span>
     </div>
     <div class="cal-row">
-      <label>Contrasto</label>
-      <input id="sl-contrasto" type="range" min="0.60" max="1.40" step="0.01" />
-      <span id="vl-contrasto" class="cal-val"></span>
+      <label>Calore</label>
+      <input id="sl-calore" type="range" min="-25" max="25" step="1" />
+      <span id="vl-calore" class="cal-val"></span>
     </div>
     <div class="cal-row">
-      <label>Saturazione</label>
-      <input id="sl-saturazione" type="range" min="0.40" max="1.40" step="0.01" />
-      <span id="vl-saturazione" class="cal-val"></span>
-    </div>
-    <div class="cal-row">
-      <label>Sfumatura</label>
-      <input id="sl-sfumatura" type="range" min="0.00" max="0.15" step="0.005" />
-      <span id="vl-sfumatura" class="cal-val"></span>
+      <label>Opacità</label>
+      <input id="sl-opacita" type="range" min="0.60" max="1.00" step="0.01" />
+      <span id="vl-opacita" class="cal-val"></span>
     </div>
 
     <button id="copy-config-btn" type="button">Copia valori CONFIG</button>
@@ -292,7 +233,7 @@
         width="1"
         height="1.333"
         scale="1 1 1"
-        material="shader: natural-video; src: #ricordo-video; transparent: true; side: double; brightness: 0.85; contrast: 0.95; saturation: 0.92; feather: 0.04; alpha: 0;">
+        material="shader: flat; src: #ricordo-video; side: double; transparent: true; opacity: 0; color: #d9d9d9;">
       </a-plane>
     </a-entity>
   </a-scene>
@@ -307,12 +248,12 @@
       posX: 0.00,
       posY: 0.00,
       luminosita: 0.85,
-      contrasto: 0.95,
-      saturazione: 0.92,
-      sfumatura: 0.04
+      calore: 0,
+      opacita: 0.98
     };
     // =========================================================
 
+    const isCalibraMode = new URLSearchParams(window.location.search).get("calibra") === "1";
     const startBtn = document.getElementById("start-btn");
     const statusMsg = document.getElementById("status-msg");
     const overlay = document.getElementById("overlay");
@@ -320,9 +261,45 @@
     const video = document.getElementById("ricordo-video");
     const targetEntity = document.getElementById("target-entity");
     const videoPlane = document.getElementById("video-plane");
+    const calibraPanel = document.getElementById("calibra-panel");
+    const calibraToggle = document.getElementById("calibra-toggle");
+    const configOutput = document.getElementById("config-output");
+    const copyConfigBtn = document.getElementById("copy-config-btn");
 
+    let isReady = false;
+    let isTargetVisible = false;
     let fadeInterval = null;
 
+    function showError(msg) {
+      statusMsg.textContent = msg;
+      startBtn.disabled = false;
+      startBtn.textContent = "Riprova";
+    }
+
+    window.addEventListener("error", (e) => {
+      if (!isReady) {
+        showError("Errore JS: " + (e.message || "sconosciuto"));
+      }
+    });
+
+    function clampByte(v) {
+      return Math.max(0, Math.min(255, Math.round(v)));
+    }
+
+    function computeHexColor(lum, warm) {
+      const base = lum * 255;
+      const r = clampByte(base + warm);
+      const g = clampByte(base + warm * 0.3);
+      const b = clampByte(base - warm);
+      return (
+        "#" +
+        r.toString(16).padStart(2, "0") +
+        g.toString(16).padStart(2, "0") +
+        b.toString(16).padStart(2, "0")
+      );
+    }
+
     function applyConfig() {
-      videoPlane.setAttribute("position", `${CONFIG.posX}${CONFIG.posY} 0`);
-      videoPlane.setAttribute("rotation", `0 0 ${CONFIG.rotazione}`); videoPlane.setAttribute("scale", `${CONFIG.
+      try {
+        videoPlane.setAttribute("position", `${CONFIG.posX} ${CONFIG.posY} 0`);
+        videoPlane.setAttribute("rotation
